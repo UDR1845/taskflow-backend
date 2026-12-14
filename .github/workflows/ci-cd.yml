@@ -1,0 +1,186 @@
+name: TaskFlow Backend CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  TASKFLOW_DB_PASSWORD: TaskFlow2026
+  TASKFLOW_DB: "User Id=taskflow;Password=TaskFlow2026;Data Source=//localhost:1521/XEPDB1;Pooling=true;Min Pool Size=5;Max Pool Size=100;Connection Timeout=30"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1) Análisis estático + compilación + pruebas unitarias (sin BD)
+  # ---------------------------------------------------------------------------
+  build:
+    name: Lint, build y pruebas unitarias
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restaurar dependencias
+        run: dotnet restore TaskFlow.slnx
+
+      - name: Análisis estático (formato y estilo)
+        run: dotnet format TaskFlow.slnx --verify-no-changes --no-restore --severity warn
+
+      - name: Compilar (analizadores como errores, incl. complejidad ciclomática CA1502)
+        run: dotnet build TaskFlow.slnx -c Release --no-restore -warnaserror
+
+      - name: Pruebas unitarias y de contrato HTTP
+        run: dotnet test TaskFlow.slnx -c Release --no-build --filter "Category!=Integration" --logger "trx;LogFileName=unit.trx" --results-directory TestResults
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-test-results
+          path: TestResults/
+
+  # ---------------------------------------------------------------------------
+  # 2) Base de datos: migraciones Flyway, pruebas PL/SQL, integración y carga
+  # ---------------------------------------------------------------------------
+  database:
+    name: Oracle - migraciones, PL/SQL, integración y carga
+    needs: build
+    runs-on: ubuntu-latest
+    services:
+      oracle:
+        image: gvenzl/oracle-xe:21-slim-faststart
+        env:
+          ORACLE_PASSWORD: Oracle19c_Admin
+          APP_USER: taskflow
+          APP_USER_PASSWORD: TaskFlow2026
+        ports:
+          - 1521:1521
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Ejecutar migraciones DDL/PL-SQL (Flyway)
+        run: |
+          docker run --rm --network host \
+            -v "$PWD/database/oracle/migrations:/flyway/sql:ro" \
+            flyway/flyway:11 \
+            -url=jdbc:oracle:thin:@//localhost:1521/XEPDB1 \
+            -user=taskflow -password="$TASKFLOW_DB_PASSWORD" \
+            -connectRetries=30 migrate info
+
+      - name: Verificar objetos PL/SQL válidos
+        run: |
+          docker exec -i ${{ job.services.oracle.id }} sqlplus -s "taskflow/$TASKFLOW_DB_PASSWORD@//localhost:1521/XEPDB1" <<'SQL'
+          WHENEVER SQLERROR EXIT FAILURE
+          SET HEADING OFF FEEDBACK OFF
+          DECLARE l_invalid NUMBER;
+          BEGIN
+            SELECT COUNT(*) INTO l_invalid FROM user_objects WHERE status <> 'VALID';
+            IF l_invalid > 0 THEN RAISE_APPLICATION_ERROR(-20999, l_invalid || ' objetos inválidos'); END IF;
+          END;
+          /
+          SELECT object_type || ' ' || object_name || ' ' || status FROM user_objects WHERE object_type LIKE 'PACKAGE%' ORDER BY 1;
+          EXIT
+          SQL
+
+      - name: Pruebas PL/SQL
+        run: |
+          docker cp database/oracle/tests/test_taskflow.sql ${{ job.services.oracle.id }}:/tmp/test_taskflow.sql
+          docker exec ${{ job.services.oracle.id }} sqlplus -s "taskflow/$TASKFLOW_DB_PASSWORD@//localhost:1521/XEPDB1" @/tmp/test_taskflow.sql
+
+      - name: Pruebas unitarias + integración con cobertura
+        run: |
+          dotnet test TaskFlow.slnx -c Release \
+            --collect:"XPlat Code Coverage" \
+            --logger "trx;LogFileName=all.trx" \
+            --results-directory TestResults
+
+      - name: Reporte de cobertura
+        if: always()
+        run: |
+          dotnet tool install -g dotnet-reportgenerator-globaltool
+          reportgenerator -reports:"TestResults/**/coverage.cobertura.xml" -targetdir:coverage \
+            -reporttypes:"Html;MarkdownSummaryGithub" -assemblyfilters:"-TaskFlow.Tests;-TaskFlow.LoadTest"
+          cat coverage/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prueba de carga (10,000 registros, antes vs después)
+        run: dotnet run -c Release --project tests/TaskFlow.LoadTest -- --rows 10000 --queries 30 --concurrency 50 --out results
+
+      - name: Publicar resultados de carga en el resumen
+        run: cat results/*.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-reports
+          path: |
+            TestResults/
+            coverage/
+            results/
+
+  # ---------------------------------------------------------------------------
+  # 3) CD: despliegue reproducible en QA efímero con Docker Compose + imagen
+  # ---------------------------------------------------------------------------
+  deploy-qa:
+    name: Docker Compose - despliegue QA y smoke test
+    needs: database
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Levantar stack (Oracle + Flyway + API)
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build
+
+      - name: Esperar /health
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fs http://localhost:8080/health; then echo; exit 0; fi
+            sleep 5
+          done
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml logs
+          exit 1
+
+      - name: Smoke test de la API
+        run: |
+          set -e
+          curl -fs -X POST http://localhost:8080/api/tasks -H "Content-Type: application/json" \
+            -d '{"title":"Smoke test","description":"CI","priority":"Alta","dueDate":"2031-01-01"}'
+          echo
+          curl -fs "http://localhost:8080/api/tasks?status=Todas&page=1&pageSize=5"
+          echo
+          curl -fs http://localhost:8080/api/tasks/summary
+          echo
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:8080/api/tasks \
+            -H "Content-Type: application/json" -d '{"title":"x","priority":"Urgente"}')
+          test "$code" = "400"
+
+      - name: Publicar imagen en GitHub Container Registry
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag taskflow-api:local ghcr.io/$owner/taskflow-api:latest
+          docker tag taskflow-api:local ghcr.io/$owner/taskflow-api:${{ github.sha }}
+          docker push ghcr.io/$owner/taskflow-api:latest
+          docker push ghcr.io/$owner/taskflow-api:${{ github.sha }}
+
+      - name: Bajar stack
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml down -v

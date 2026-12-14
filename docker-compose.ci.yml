@@ -1,0 +1,26 @@
+# Override para CI/QA efímero: Oracle XE (gvenzl) arranca en ~1 min y no requiere login.
+# Los scripts usan solo características disponibles en 19c (IDENTITY, FETCH FIRST,
+# TO_DATE ... DEFAULT ON CONVERSION ERROR, FORALL/BULK COLLECT), validados también en 19c local.
+#   docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build
+services:
+  oracle:
+    image: gvenzl/oracle-xe:21-slim-faststart
+    environment:
+      ORACLE_PASSWORD: ${ORACLE_PWD:-Oracle19c_Admin}
+      APP_USER: taskflow
+      APP_USER_PASSWORD: ${TASKFLOW_DB_PASSWORD:-TaskFlow2026}
+    volumes: !reset []
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+
+  migrations:
+    environment:
+      FLYWAY_URL: jdbc:oracle:thin:@//oracle:1521/XEPDB1
+
+  api:
+    environment:
+      ConnectionStrings__TaskFlow: "User Id=taskflow;Password=${TASKFLOW_DB_PASSWORD:-TaskFlow2026};Data Source=//oracle:1521/XEPDB1;Pooling=true;Min Pool Size=5;Max Pool Size=100;Connection Timeout=15"

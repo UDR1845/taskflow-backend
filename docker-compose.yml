@@ -1,0 +1,76 @@
+# =============================================================================
+# TaskFlow - entorno QA/Staging reproducible
+#   oracle      Oracle Database 19c (imagen oficial de Oracle Container Registry)
+#   migrations  Flyway: aplica database/oracle/migrations (V1..V5) de forma versionada
+#   api         Backend .NET (consume solo Stored Procedures)
+#   web         Frontend Angular (perfil "full": requiere el repo TaskFlow en ../TaskFlow)
+#
+# Uso:
+#   cp .env.example .env
+#   docker login container-registry.oracle.com      # aceptar licencia de "database/enterprise"
+#   docker compose up -d --build                    # oracle + migraciones + api
+#   docker compose --profile full up -d --build     # + frontend en http://localhost:8081
+#
+# En CI se usa docker-compose.ci.yml para cambiar a la imagen gvenzl/oracle-xe
+# (la imagen 19c oficial requiere credenciales y ~10 min de arranque).
+# =============================================================================
+name: taskflow
+
+services:
+  oracle:
+    image: ${ORACLE_IMAGE:-container-registry.oracle.com/database/enterprise:19.3.0.0}
+    environment:
+      ORACLE_SID: ORCLCDB
+      ORACLE_PDB: ORCLPDB1
+      ORACLE_PWD: ${ORACLE_PWD:-Oracle19c_Admin}
+    ports:
+      - "${ORACLE_PORT:-1521}:1521"
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+      - ./database/oracle/init/docker:/opt/oracle/scripts/setup:ro
+      - ./database/oracle/init:/opt/oracle/scripts/taskflow:ro
+    healthcheck:
+      test: ["CMD", "/opt/oracle/checkDBStatus.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 60
+      start_period: 5m
+
+  migrations:
+    image: flyway/flyway:11
+    command: -connectRetries=60 migrate
+    environment:
+      FLYWAY_URL: jdbc:oracle:thin:@//oracle:1521/${ORACLE_SERVICE:-ORCLPDB1}
+      FLYWAY_USER: taskflow
+      FLYWAY_PASSWORD: ${TASKFLOW_DB_PASSWORD:-TaskFlow2026}
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+    volumes:
+      - ./database/oracle/migrations:/flyway/sql:ro
+    depends_on:
+      oracle:
+        condition: service_healthy
+
+  api:
+    build: .
+    image: ${API_IMAGE:-taskflow-api:local}
+    environment:
+      ConnectionStrings__TaskFlow: "User Id=taskflow;Password=${TASKFLOW_DB_PASSWORD:-TaskFlow2026};Data Source=//oracle:1521/${ORACLE_SERVICE:-ORCLPDB1};Pooling=true;Min Pool Size=5;Max Pool Size=100;Incr Pool Size=5;Decr Pool Size=2;Connection Lifetime=300;Connection Timeout=15;Statement Cache Size=50"
+      Cors__Origins__0: http://localhost:8081
+      Cors__Origins__1: http://localhost:4200
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  web:
+    profiles: ["full"]
+    build: ${FRONTEND_PATH:-../TaskFlow}
+    ports:
+      - "8081:80"
+    depends_on:
+      - api
+
+volumes:
+  oracle-data:

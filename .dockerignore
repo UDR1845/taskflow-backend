@@ -1,0 +1,11 @@
+**/bin
+**/obj
+**/results
+**/TestResults
+.git
+.github
+.vs
+.vscode
+database
+tests
+*.md

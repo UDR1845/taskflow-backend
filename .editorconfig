@@ -1,0 +1,49 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{json,yml,yaml,csproj,props,xml}]
+indent_size = 2
+
+[*.sql]
+indent_size = 2
+
+[*.cs]
+# --- Métricas de calidad (ISO/IEC 25010 - mantenibilidad) ---
+# Complejidad ciclomática máxima por método: 10 (ver CodeMetricsConfig.txt)
+dotnet_diagnostic.CA1502.severity = warning
+# Acoplamiento entre clases
+dotnet_diagnostic.CA1506.severity = warning
+# Código no usado
+dotnet_diagnostic.IDE0051.severity = warning
+dotnet_diagnostic.IDE0052.severity = warning
+dotnet_diagnostic.IDE0060.severity = warning
+# Usings innecesarios
+dotnet_diagnostic.IDE0005.severity = warning
+
+# Reglas que no aplican a este proyecto académico
+dotnet_diagnostic.CA1848.severity = none   # LoggerMessage delegates
+dotnet_diagnostic.CA1303.severity = none   # literales localizables
+dotnet_diagnostic.CA2007.severity = none   # ConfigureAwait (ASP.NET Core no tiene SynchronizationContext)
+dotnet_diagnostic.CA1062.severity = none
+dotnet_diagnostic.CA1515.severity = none   # tipos públicos en ensamblado de aplicación
+dotnet_diagnostic.CA1707.severity = none   # guiones bajos en nombres de pruebas
+dotnet_diagnostic.CA1716.severity = none
+
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_style_var_for_built_in_types = true:silent
+dotnet_sort_system_directives_first = true
+
+# Raíz de composición: el acoplamiento alto es esperado al registrar dependencias
+[**/Program.cs]
+dotnet_diagnostic.CA1506.severity = none
+
+# Herramienta de medición (no es código de producción): script secuencial de escenarios
+[tests/TaskFlow.LoadTest/**.cs]
+dotnet_diagnostic.CA1502.severity = none
+

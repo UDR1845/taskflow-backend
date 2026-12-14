@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TaskFlow.Access/TaskFlow.Access.csproj" />
+    <Project Path="src/TaskFlow.Api/TaskFlow.Api.csproj" />
+    <Project Path="src/TaskFlow.Core/TaskFlow.Core.csproj" />
+    <Project Path="src/TaskFlow.Models/TaskFlow.Models.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TaskFlow.LoadTest/TaskFlow.LoadTest.csproj" />
+    <Project Path="tests/TaskFlow.Tests/TaskFlow.Tests.csproj" />
+  </Folder>
+</Solution>
